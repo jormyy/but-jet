@@ -71,6 +71,27 @@ function isPersonPayment(t: PlaidTransaction) {
   return PERSON_PAYMENT.test(`${t.name} ${t.merchant_name ?? ''}`)
 }
 
+// The name a transaction is shown and matched under. Plaid's merchant_name drops detail that matters
+// for categorizing ("Costco Gas" vs "Costco"), so keep the raw name when it's the merchant plus one
+// plain word. Not for noisy raw names (all caps, locations, "Inc"), which merchant_name cleans up.
+const COMPANY_SUFFIX = /^(inc|llc|co|corp|corporation|company|ltd)$/i
+
+function bankMerchantName(t: PlaidTransaction) {
+  // For person payments the raw description says who it was with (e.g. "Zelle payment to Alex");
+  // merchant_name would just be "Zelle"
+  if (isPersonPayment(t) || !t.merchant_name) return t.name
+  const extra = t.name.slice(t.merchant_name.length).match(/^ ([A-Za-z]+)$/)?.[1]
+  const keepRaw = extra && t.name.toLowerCase().startsWith(t.merchant_name.toLowerCase())
+    && t.name !== t.name.toUpperCase() && !COMPANY_SUFFIX.test(extra)
+  return keepRaw ? t.name : t.merchant_name
+}
+
+// When the purchase was made. Plaid's `date` is when it posted, often a few days later, which can
+// push a purchase into the next month
+function purchaseDate(t: PlaidTransaction) {
+  return t.authorized_date ?? t.date
+}
+
 interface PlaidItemRow {
   id: string
   user_id: string
@@ -147,12 +168,10 @@ async function syncItem(supabase: SupabaseClient, item: PlaidItemRow, merchantRu
   const creditAccounts = new Set(accounts.filter(a => a.type === 'credit').map(a => a.account_id))
 
   const rows = added
-    .filter(t => !t.pending && t.date >= item.sync_start_date)
+    .filter(t => !t.pending && purchaseDate(t) >= item.sync_start_date)
     .flatMap(t => {
       const person = isPersonPayment(t)
-      // For person payments the raw description says who it was with (e.g. "Zelle payment to Alex");
-      // merchant_name would just be "Zelle"
-      const bankMerchant = person ? t.name : (t.merchant_name || t.name)
+      const bankMerchant = bankMerchantName(t)
       const rule = merchantRules.get(bankMerchant.trim().toLowerCase())
       const type: TransactionType | null = person ? (t.amount > 0 ? 'expense' : 'income') : classify(t, creditAccounts.has(t.account_id))
       if (!type) return []
@@ -164,7 +183,7 @@ async function syncItem(supabase: SupabaseClient, item: PlaidItemRow, merchantRu
         merchant: rule?.rename_to || bankMerchant,
         bank_merchant: bankMerchant,
         category_id: rule?.category_id ?? null,
-        date: t.date,
+        date: purchaseDate(t),
         // Anything from a merchant the user hasn't reviewed yet goes to Needs review; reviewing it
         // creates a rule, so each merchant only needs reviewing once
         needs_review: !rule,
@@ -184,7 +203,7 @@ async function syncItem(supabase: SupabaseClient, item: PlaidItemRow, merchantRu
   for (const t of modified) {
     if (t.pending) continue
     const { error } = await supabase.from('transactions')
-      .update({ amount: Math.abs(t.amount), date: t.date })
+      .update({ amount: Math.abs(t.amount), date: purchaseDate(t) })
       .eq('plaid_transaction_id', t.transaction_id)
     if (error) throw new Error(error.message)
   }
