@@ -95,6 +95,7 @@ function purchaseDate(t: PlaidTransaction) {
 interface PlaidItemRow {
   id: string
   user_id: string
+  institution_name: string | null
   kind: PlaidItemKind
   access_token: string
   cursor: string | null
@@ -234,6 +235,34 @@ function reviewNotification(added: { merchant: string | null; amount: number }[]
   }
 }
 
+// Records why a connection stopped syncing. Notifies only when a working connection first breaks,
+// not on every later sync that fails the same way, so a broken connection doesn't alert daily.
+export async function setItemError(
+  supabase: SupabaseClient,
+  item: { id: string; user_id: string; institution_name: string | null },
+  message: string,
+) {
+  const { data: newlyBroken } = await supabase.from('plaid_items')
+    .update({ error: message })
+    .eq('id', item.id)
+    .is('error', null)
+    .select('id')
+  if (!newlyBroken?.length) {
+    await supabase.from('plaid_items').update({ error: message }).eq('id', item.id)
+    return
+  }
+  try {
+    await notifyUser(supabase, item.user_id, {
+      title: `${item.institution_name ?? 'A linked account'} needs reconnecting`,
+      body: 'It stopped syncing. Open Linked accounts on the Txns tab and tap Reconnect.',
+      url: '/transactions',
+      tag: `plaid-error-${item.id}`,
+    })
+  } catch (e) {
+    console.error('Connection error notification failed:', e)
+  }
+}
+
 function holdingCategory(subtype: string | null): InvestmentCategory {
   const s = subtype ?? ''
   if (/401|403|457/.test(s)) return '401k'
@@ -324,7 +353,7 @@ export async function applyBalancesToSnapshot(supabase: SupabaseClient, userId: 
 // its error is stored on the item and returned.
 export async function syncUser(supabase: SupabaseClient, userId: string) {
   const [{ data: items, error }, { data: memory }] = await Promise.all([
-    supabase.from('plaid_items').select('id, user_id, kind, access_token, cursor, sync_start_date').eq('user_id', userId),
+    supabase.from('plaid_items').select('id, user_id, institution_name, kind, access_token, cursor, sync_start_date').eq('user_id', userId),
     supabase.from('merchant_categories').select('merchant, category_id, rename_to').eq('user_id', userId),
   ])
   if (error) throw new Error(error.message)
@@ -341,7 +370,7 @@ export async function syncUser(supabase: SupabaseClient, userId: string) {
     } catch (e) {
       const message = plaidErrorMessage(e)
       errors.push(message)
-      await supabase.from('plaid_items').update({ error: message }).eq('id', item.id)
+      await setItemError(supabase, item, message)
     }
   }
   await applyBalancesToSnapshot(supabase, userId)

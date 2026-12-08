@@ -19,7 +19,9 @@ export function BankManager({ onSynced }: BankManagerProps) {
   const { data: items, mutate } = useSWR('plaid-items', fetchPlaidItems)
   const [linkToken, setLinkToken] = useState<string | null>(null)
   const linkKind = useRef<'bank' | 'investments'>('bank')
-  const [busy, setBusy] = useState<'bank' | 'investments' | 'sync' | 'unlink' | null>(null)
+  // Set while Link is open to reconnect an existing connection rather than add a new one
+  const reconnectId = useRef<string | null>(null)
+  const [busy, setBusy] = useState<'bank' | 'investments' | 'sync' | 'unlink' | 'reconnect' | null>(null)
   const [message, setMessage] = useState<string | null>(null)
   const [confirmTarget, setConfirmTarget] = useState<PlaidItemSummary | null>(null)
 
@@ -27,6 +29,12 @@ export function BankManager({ onSynced }: BankManagerProps) {
     token: linkToken,
     onSuccess: async (public_token, metadata) => {
       setLinkToken(null)
+      // Reconnecting keeps the existing access token, so there's nothing to exchange; just sync
+      if (reconnectId.current) {
+        reconnectId.current = null
+        await syncNow('Reconnected.')
+        return
+      }
       setBusy(linkKind.current)
       try {
         await api('/api/plaid/exchange', {
@@ -45,6 +53,7 @@ export function BankManager({ onSynced }: BankManagerProps) {
       onSynced()
     },
     onExit: () => {
+      reconnectId.current = null
       setLinkToken(null)
       setBusy(null)
     },
@@ -55,29 +64,32 @@ export function BankManager({ onSynced }: BankManagerProps) {
     if (linkToken && ready) open()
   }, [linkToken, ready, open])
 
-  async function startLink(kind: 'bank' | 'investments') {
-    linkKind.current = kind
+  async function startLink(kind: 'bank' | 'investments' | 'reconnect', itemId?: string) {
+    if (kind !== 'reconnect') linkKind.current = kind
+    reconnectId.current = itemId ?? null
     setMessage(null)
     setBusy(kind)
     try {
       const { link_token } = await api<{ link_token: string }>('/api/plaid/link-token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind }),
+        body: JSON.stringify({ kind, itemId }),
       })
       setLinkToken(link_token)
     } catch (e) {
+      reconnectId.current = null
       setMessage((e as Error).message)
       setBusy(null)
     }
   }
 
-  async function syncNow() {
+  async function syncNow(successMessage?: string) {
     setMessage(null)
     setBusy('sync')
     try {
       const { errors } = await api<{ errors: string[] }>('/api/plaid/sync', { method: 'POST' })
       if (errors.length) setMessage(errors.join('\n'))
+      else if (successMessage) setMessage(successMessage)
     } catch (e) {
       setMessage((e as Error).message)
     }
@@ -124,7 +136,12 @@ export function BankManager({ onSynced }: BankManagerProps) {
                 </button>
               </div>
               {item.error && (
-                <p className="px-4 py-2 text-xs text-red-500 break-words">{item.error}</p>
+                <div className="flex items-center justify-between gap-3 px-4 py-2">
+                  <p className="text-xs text-red-500 break-words min-w-0">{item.error}</p>
+                  <Button variant="ghost" onClick={() => startLink('reconnect', item.id)} disabled={!!busy} className="shrink-0">
+                    Reconnect
+                  </Button>
+                </div>
               )}
               <div className="flex flex-col divide-y divide-zinc-100 dark:divide-zinc-800">
                 {item.accounts.map(a => (
@@ -160,7 +177,7 @@ export function BankManager({ onSynced }: BankManagerProps) {
         </Button>
       </div>
       {!!items?.length && (
-        <Button variant="ghost" onClick={syncNow} disabled={!!busy}>
+        <Button variant="ghost" onClick={() => syncNow()} disabled={!!busy}>
           <RefreshCw size={14} className={busy === 'sync' ? 'mr-1 animate-spin' : 'mr-1'} />
           {busy === 'sync' ? 'Syncing…' : 'Sync now'}
         </Button>

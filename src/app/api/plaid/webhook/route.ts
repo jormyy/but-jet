@@ -1,6 +1,6 @@
 import { after, NextRequest, NextResponse } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
-import { syncUser, verifyPlaidWebhook } from '@/lib/plaid'
+import { setItemError, syncUser, verifyPlaidWebhook } from '@/lib/plaid'
 
 // Plaid calls this when it has new data for a linked account, so syncs happen as soon as data is
 // available instead of waiting for the daily cron. Responds right away; the sync runs afterwards.
@@ -14,14 +14,16 @@ export async function POST(req: NextRequest) {
   const supabase = createAdminClient()
   const { data: item } = await supabase
     .from('plaid_items')
-    .select('id, user_id')
+    .select('id, user_id, institution_name')
     .eq('item_id', item_id)
     .maybeSingle()
   if (!item) return NextResponse.json({ ok: true })
 
   const hasNewData =
     (webhook_type === 'TRANSACTIONS' && webhook_code === 'SYNC_UPDATES_AVAILABLE') ||
-    (webhook_type === 'HOLDINGS' && webhook_code === 'DEFAULT_UPDATE')
+    (webhook_type === 'HOLDINGS' && webhook_code === 'DEFAULT_UPDATE') ||
+    // The connection started working again on its own; syncing clears its error
+    (webhook_type === 'ITEM' && webhook_code === 'LOGIN_REPAIRED')
 
   if (hasNewData) {
     after(async () => {
@@ -34,8 +36,8 @@ export async function POST(req: NextRequest) {
   } else if (webhook_type === 'ITEM' && ['ERROR', 'PENDING_EXPIRATION', 'PENDING_DISCONNECT'].includes(webhook_code)) {
     const message = error?.error_code
       ? `${error.error_code}: ${error.error_message}`
-      : 'This connection is about to expire. Unlink it and link it again to keep syncing.'
-    await supabase.from('plaid_items').update({ error: message }).eq('id', item.id)
+      : 'This connection is about to expire. Reconnect it to keep syncing.'
+    await setItemError(supabase, item, message)
   }
 
   return NextResponse.json({ ok: true })
