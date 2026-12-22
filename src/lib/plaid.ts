@@ -32,11 +32,19 @@ export function displayName(a: { display_name: string | null; name: string; mask
   return a.display_name ?? accountLabel(a)
 }
 
+// Where a transaction happened, for telling transfers between your own accounts apart
+interface ClassifyContext {
+  onCreditCard: boolean
+  onSavings: boolean
+  // Whether any savings account is linked, so money moved into it is counted on its side instead
+  hasLinkedSavings: boolean
+}
+
 // Maps a Plaid transaction to this app's income/expense/savings model, or null to skip it.
 // Plaid amounts are positive when money leaves the account. Moves between your own accounts
 // (credit card payments, checking ↔ savings) are skipped so they aren't counted as spending/income,
-// except outflows into savings/investments, which count as "savings" like a manual savings entry.
-function classify(t: PlaidTransaction, onCreditCard: boolean): TransactionType | null {
+// except money put into savings/investments, which counts as "savings" like a manual savings entry.
+function classify(t: PlaidTransaction, { onCreditCard, onSavings, hasLinkedSavings }: ClassifyContext): TransactionType | null {
   const primary = t.personal_finance_category?.primary ?? ''
   const detailed = t.personal_finance_category?.detailed ?? ''
   if (detailed.includes('CREDIT_CARD_PAYMENT')) return null
@@ -45,13 +53,23 @@ function classify(t: PlaidTransaction, onCreditCard: boolean): TransactionType |
   if (onCreditCard && t.amount < 0 && /^(TRANSFER_IN|LOAN_PAYMENTS|LOAN_DISBURSEMENTS)$/.test(primary)) return null
   if (t.amount > 0) {
     if (primary === 'TRANSFER_OUT') {
-      if (/SAVINGS|INVESTMENT|RETIREMENT/.test(detailed)) return 'savings'
+      if (/INVESTMENT|RETIREMENT/.test(detailed)) return 'savings'
+      // With a linked savings account the deposit is counted when it arrives there, not here too
+      if (detailed.includes('SAVINGS')) return hasLinkedSavings ? null : 'savings'
       if (detailed.includes('ACCOUNT_TRANSFER')) return null
     }
     return 'expense'
   }
+  // Banks often tag a deposit into savings as a generic account transfer, so tell by the account
+  if (primary === 'TRANSFER_IN' && onSavings) return 'savings'
   if (primary === 'TRANSFER_IN' && /ACCOUNT_TRANSFER|SAVINGS|INVESTMENT|RETIREMENT/.test(detailed)) return null
   return 'income'
+}
+
+const SAVINGS_SUBTYPE = /^(savings|money market|cd)$/
+
+function isSavingsAccount(a: { type: string; subtype: string | null }) {
+  return a.type === 'depository' && SAVINGS_SUBTYPE.test(a.subtype ?? '')
 }
 
 export type PlaidItemKind = 'bank' | 'investments'
@@ -164,9 +182,15 @@ async function fetchChanges(item: PlaidItemRow) {
   }
 }
 
-async function syncItem(supabase: SupabaseClient, item: PlaidItemRow, merchantRules: Map<string, MerchantRule>) {
+async function syncItem(
+  supabase: SupabaseClient,
+  item: PlaidItemRow,
+  merchantRules: Map<string, MerchantRule>,
+  hasLinkedSavings: boolean,
+) {
   const { added, modified, removed, accounts, cursor } = await fetchChanges(item)
   const creditAccounts = new Set(accounts.filter(a => a.type === 'credit').map(a => a.account_id))
+  const savingsAccounts = new Set(accounts.filter(isSavingsAccount).map(a => a.account_id))
 
   const rows = added
     .filter(t => !t.pending && purchaseDate(t) >= item.sync_start_date)
@@ -174,7 +198,11 @@ async function syncItem(supabase: SupabaseClient, item: PlaidItemRow, merchantRu
       const person = isPersonPayment(t)
       const bankMerchant = bankMerchantName(t)
       const rule = merchantRules.get(bankMerchant.trim().toLowerCase())
-      const type: TransactionType | null = person ? (t.amount > 0 ? 'expense' : 'income') : classify(t, creditAccounts.has(t.account_id))
+      const type: TransactionType | null = person ? (t.amount > 0 ? 'expense' : 'income') : classify(t, {
+        onCreditCard: creditAccounts.has(t.account_id),
+        onSavings: savingsAccounts.has(t.account_id),
+        hasLinkedSavings: hasLinkedSavings || savingsAccounts.size > 0,
+      })
       if (!type) return []
       return [{
         user_id: item.user_id,
@@ -352,21 +380,24 @@ export async function applyBalancesToSnapshot(supabase: SupabaseClient, userId: 
 // Syncs every linked bank for a user. One failing bank (e.g. needs re-login) doesn't block the others;
 // its error is stored on the item and returned.
 export async function syncUser(supabase: SupabaseClient, userId: string) {
-  const [{ data: items, error }, { data: memory }] = await Promise.all([
+  const [{ data: items, error }, { data: memory }, { data: linkedAccounts }] = await Promise.all([
     supabase.from('plaid_items').select('id, user_id, institution_name, kind, access_token, cursor, sync_start_date').eq('user_id', userId),
     supabase.from('merchant_categories').select('merchant, category_id, rename_to').eq('user_id', userId),
+    supabase.from('plaid_accounts').select('type, subtype').eq('user_id', userId),
   ])
   if (error) throw new Error(error.message)
 
   const merchantRules = new Map<string, MerchantRule>()
   for (const m of memory ?? []) merchantRules.set(m.merchant, { category_id: m.category_id, rename_to: m.rename_to })
 
+  const hasLinkedSavings = (linkedAccounts ?? []).some(isSavingsAccount)
+
   const errors: string[] = []
   const flagged: { merchant: string | null; amount: number }[] = []
   for (const item of items ?? []) {
     try {
       if (item.kind === 'investments') await syncInvestmentItem(supabase, item)
-      else flagged.push(...await syncItem(supabase, item, merchantRules))
+      else flagged.push(...await syncItem(supabase, item, merchantRules, hasLinkedSavings))
     } catch (e) {
       const message = plaidErrorMessage(e)
       errors.push(message)
