@@ -1,6 +1,5 @@
 'use client'
 
-import Link, { useLinkStatus } from 'next/link'
 import { usePathname } from 'next/navigation'
 import useSWR from 'swr'
 import { LayoutDashboard, ArrowLeftRight, Inbox, TrendingUp, Target, PieChart, type LucideIcon } from 'lucide-react'
@@ -16,18 +15,10 @@ const links = [
   { href: '/goals', label: 'Goals', icon: Target },
 ]
 
-// Lives inside the Link so useLinkStatus can see its pending state. Delayed
-// and fixed-size so a fast (already-prefetched) navigation never flashes it —
-// it only shows up when a tap is genuinely still waiting on the network.
 function NavIcon({ Icon, active, badge }: { Icon: LucideIcon; active: boolean; badge?: number }) {
-  const { pending } = useLinkStatus()
   return (
     <span className="relative">
-      <Icon
-        size={20}
-        strokeWidth={active ? 2.5 : 1.75}
-        className={cn('transition-opacity', pending && 'opacity-40 duration-150 delay-150')}
-      />
+      <Icon size={20} strokeWidth={active ? 2.5 : 1.75} />
       {!!badge && (
         <span className="absolute -top-1.5 -right-2.5 min-w-4 h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-semibold leading-4 text-center">
           {badge > 99 ? '99+' : badge}
@@ -48,9 +39,22 @@ export function Nav() {
         {links.map(({ href, label, icon: Icon }) => {
           const active = pathname === href
           return (
-            <Link
+            <a
               key={href}
               href={href}
+              onClick={e => {
+                // Let modifier clicks (new tab, etc.) through
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+                e.preventDefault()
+                if (active) return
+                // Every tab is rendered by (app)/layout.tsx and the pages are empty, so switching only has to
+                // change the URL. A router navigation (<Link>) would first fetch the route's RSC payload,
+                // which on open queues behind the home tab's data requests and holds up the switch.
+                // Next syncs replaceState with usePathname. Replacing rather than pushing keeps tab switches
+                // out of history, like a native tab bar, so the iOS edge swipe doesn't step back through tabs.
+                window.history.replaceState(null, '', href)
+                window.scrollTo(0, 0)
+              }}
               className={cn(
                 'flex-1 flex flex-col items-center gap-0.5 py-3 text-[10px] font-medium transition-colors',
                 active
@@ -60,7 +64,7 @@ export function Nav() {
             >
               <NavIcon Icon={Icon} active={active} badge={href === '/review' ? needsReview?.length : undefined} />
               {label}
-            </Link>
+            </a>
           )
         })}
       </div>
