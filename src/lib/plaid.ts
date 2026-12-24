@@ -209,7 +209,8 @@ async function syncItem(
         plaid_transaction_id: t.transaction_id,
         amount: Math.abs(t.amount),
         type,
-        merchant: rule?.rename_to || bankMerchant,
+        // Shown lowercase (the user's preference); bank_merchant keeps the bank's casing for matching rules
+        merchant: rule?.rename_to || bankMerchant.toLowerCase(),
         bank_merchant: bankMerchant,
         category_id: rule?.category_id ?? null,
         date: purchaseDate(t),

@@ -234,6 +234,10 @@ export function TransactionForm({ onSuccess, transaction }: TransactionFormProps
         type="text"
         placeholder="e.g. Trader Joe's, Employer"
         list="merchant-options"
+        // iOS would otherwise capitalize the first letter and autocorrect brand names ("costco" -> "Costco");
+        // names are saved exactly as typed
+        autoCapitalize="none"
+        autoCorrect="off"
         value={form.merchant}
         onChange={e => setForm(f => ({ ...f, merchant: e.target.value }))}
       />
@@ -331,6 +335,7 @@ export function TransactionForm({ onSuccess, transaction }: TransactionFormProps
         id="description"
         type="text"
         placeholder="Any notes"
+        autoCapitalize="none"
         value={form.description}
         onChange={e => setForm(f => ({ ...f, description: e.target.value }))}
       />
