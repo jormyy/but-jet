@@ -14,12 +14,11 @@ const serwist = new Serwist({
   precacheEntries: self.__SW_MANIFEST,
   skipWaiting: true,
   clientsClaim: true,
-  navigationPreload: true,
   runtimeCaching: [
-    // Opening the app is a navigation, which defaultCache's page rule never matches (it keys off a
-    // Content-Type request header that navigations don't send). It fell through to a NetworkFirst
-    // with no timeout, so on a weak connection the app sat on a blank screen until the network gave
-    // up. The pages are empty shells (all data loads client-side), so a cached copy is just as good.
+    // The app's pages are precached (see src/app/serwist/[path]/route.ts), so opening the app is served
+    // from the precache without touching the network. This only catches the rest (e.g. /login), which
+    // defaultCache's page rule never matches (it keys off a Content-Type request header that
+    // navigations don't send).
     {
       matcher: ({ request, sameOrigin }) => sameOrigin && request.mode === "navigate",
       handler: new NetworkFirst({

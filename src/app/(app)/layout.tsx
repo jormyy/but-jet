@@ -38,8 +38,8 @@ export default function AppLayout() {
     setVisited(prev => new Set(prev).add(pathname))
   }
 
-  // The proxy only checks that a session cookie exists. If it turns out to be dead (e.g. signed out
-  // on another device), clear it and go to login. A failed check (e.g. offline) isn't a sign-out.
+  // The pages are served without a session check (see proxy.ts). With no session, or a dead one (e.g.
+  // signed out on another device), clear it and go to login. A failed check (e.g. offline) isn't a sign-out.
   useEffect(() => {
     const supabase = createClient()
     supabase.auth.getSession().then(async ({ data: { session }, error }) => {
